@@ -1,5 +1,5 @@
 /**
- * GET /api/trading/accounts 테스트 (ADR-0005, #116)
+ * GET /api/trading/accounts 테스트 (ADR-0005, ADR-0007, #116)
  *
  * 목록의 시드 열은 오늘의 시드(seed.current)다. 계좌에는 시드 금액이 없다 - 날짜마다 다를 수
  * 있어 시드 이력에서 읽는다.
@@ -37,8 +37,8 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts", () => {
     await db.delete(users).where(eq(users.id, OWNER_ID));
   });
 
-  it("계좌마다 오늘의 시드와 적용 전 변경을 붙여 돌려줘야 한다", async () => {
-    // 오늘은 서버의 UTC 날짜다 - 화요일로 정해 적용일이 수요일이 되게 한다
+  it("계좌마다 오늘 바꾼 시드를 오늘의 시드로 붙여 돌려줘야 한다", async () => {
+    // 오늘은 서버의 UTC 날짜다 - 화요일로 정한다. 바꾼 시드는 그날 주문표부터 쓰인다
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-10T12:00:00Z"));
     try {
@@ -58,12 +58,8 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts", () => {
       const { accounts } = await response.json();
       expect(accounts).toHaveLength(1);
       expect(accounts[0]).not.toHaveProperty("seedCapital");
-      expect(accounts[0].seed).toEqual({
-        current: 10_000,
-        pending: { seedCapital: 3_000, effectiveDate: "2026-11-11" },
-        appliedToday: null,
-        changeEffectiveDate: "2026-11-11",
-      });
+      // 직전 거래일(previous, appliedToday)은 가격 행으로 찾으므로 여기서는 오늘의 시드만 본다
+      expect(accounts[0].seed.current).toBe(3_000);
     } finally {
       vi.useRealTimers();
     }

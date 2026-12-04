@@ -19,8 +19,8 @@ function hasAtMostCents(value: number): boolean {
  * 시드 금액 검증 - 계좌 생성과 시드 변경이 같은 기준을 쓴다.
  * 서버도 최소 금액을 검사한다 - 화면만 검사하면 다른 경로로 들어온 작은 시드가 그대로 저장된다.
  * 센트보다 작은 단위는 반올림하지 않고 거절한다. 그대로 받으면 저장할 때 반올림되어,
- * 지금 시드 10000에 10000.001을 보낸 요청이 변경으로 세어지고 지금 시드와 같은 적용 전
- * 변경이 남는다.
+ * 지금 시드 10000에 10000.001을 보낸 요청이 변경으로 세어지고 지금 시드와 같은 시드 변경
+ * 줄이 남는다.
  */
 export const SeedCapitalAmountSchema = z
   .number({ error: "시드 금액은 숫자여야 합니다" })
@@ -70,12 +70,12 @@ export const UpdateTradingAccountSchema = z.object({
 
 /**
  * 시드 변경 스키마 (PUT /api/trading/accounts/[id]/seed, ADR-0005, ADR-0006)
- * confirmedClassification은 사용자가 확인한 시드 변경 분류다 - 오늘 매수에 달린 감액(depends)
- * 또는 사이클을 끝내는 감액(ends)임을 확인했다는 뜻이다. 확인하지 않았으면 보내지 않는다.
+ * confirmedClassification은 사용자가 확인한 시드 변경 분류다 - 사이클을 끝내는 감액(ends)임을
+ * 확인했다는 뜻이다. 확인하지 않았으면 보내지 않는다.
  */
 export const ChangeSeedCapitalSchema = z.object({
   seedCapital: SeedCapitalAmountSchema,
-  confirmedClassification: z.enum(["depends", "ends"]).optional(),
+  confirmedClassification: z.enum(["ends"]).optional(),
 });
 
 export type CreateTradingAccountInput = z.infer<typeof CreateTradingAccountSchema>;

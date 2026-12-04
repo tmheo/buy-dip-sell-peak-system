@@ -215,20 +215,20 @@ export interface CashBreakdown {
 }
 
 /**
- * 오늘 시드를 줄일 때의 감액 경계 (ADR-0006, #117). 규칙은 seed-cut.ts의 seedCutLimits 참고.
+ * 오늘 시드를 줄일 때의 감액 경계 (ADR-0006, ADR-0007, #117). 규칙은 seed-cut.ts의 seedCutLimits 참고.
  */
 export interface SeedCutLimits {
-  // 직전 거래일까지 마감된 예수금. 이보다 큰 감액은 적용일에 사이클을 끝낸다
+  // 직전 거래일의 시드 - 감액은 이 시드에서 줄어든 만큼이다(같은 날 먼저 바꿨어도)
+  previousSeed: number;
+  // 직전 거래일의 시드로 직전 거래일까지 마감된 예수금. 이보다 큰 감액은 그날 사이클을 끝낸다
   closedCash: number;
-  // 오늘 주문표의 매수가 지정가 × 수량으로 체결된다고 쳤을 때의 예수금 (0 하한)
-  cashIfTodayBuyFills: number;
 }
 
 /**
- * 감액 경계로 본 시드 변경의 분류 (ADR-0006, #117). 각 분류의 뜻과 규칙은 seed-cut.ts의
+ * 감액 경계로 본 시드 변경의 분류 (ADR-0006, ADR-0007, #117). 각 분류의 뜻과 규칙은 seed-cut.ts의
  * classifySeedChange 참고.
  */
-export type SeedChangeKind = "increase" | "keep" | "depends" | "ends";
+export type SeedChangeKind = "increase" | "keep" | "ends";
 
 /**
  * 예수금이 모자라 매수 주문을 내지 않는 티어 (#98)

@@ -141,77 +141,52 @@ describe("endsCycleBySeedCut", () => {
 });
 
 describe("seedCutLimits - 오늘 시드를 줄일 때의 감액 경계", () => {
-  it("직전 마감 예수금과 오늘 매수가 지정가대로 체결된다고 쳤을 때의 예수금을 내야 한다", () => {
-    // 시드 $10,000, 티어 1-5 보유: 직전 마감 예수금 $1,000.
-    // 오늘 주문표: 티어 6을 지정가 99.99(직전 종가 100의 -0.01%)로 10주 = $999.90
+  it("직전 거래일의 시드와 그 시드로 마감된 예수금을 내야 한다", () => {
+    // 시드 $10,000, 티어 1-5 보유: 직전 마감 예수금 $1,000
     const state = createState({ holdings: TIERS_1_TO_5 });
 
-    expect(seedCutLimits(state, 100)).toEqual({ closedCash: 1_000, cashIfTodayBuyFills: 0.1 });
+    expect(seedCutLimits(state, 10_000)).toEqual({ previousSeed: 10_000, closedCash: 1_000 });
   });
 
-  it("오늘 매수가 없으면 두 경계가 같아야 한다", () => {
-    // 순실현손실 $950으로 예수금 $50 < 지정가 99.99: 티어 6을 1주도 살 수 없다
+  it("순실현손실이 있으면 손실을 뺀 예수금을 내야 한다", () => {
     const state = createState({ holdings: TIERS_1_TO_5, realizedPnl: -950 });
 
-    expect(seedCutLimits(state, 100)).toEqual({ closedCash: 50, cashIfTodayBuyFills: 50 });
+    expect(seedCutLimits(state, 10_000)).toEqual({ previousSeed: 10_000, closedCash: 50 });
   });
 
-  it("직전 종가가 없어 오늘 주문표를 만들 수 없으면 두 경계가 같아야 한다", () => {
-    const state = createState({ holdings: TIERS_1_TO_5 });
-
-    expect(seedCutLimits(state, null)).toEqual({ closedCash: 1_000, cashIfTodayBuyFills: 1_000 });
-  });
-
-  it("당일 매도는 예수금을 줄이지 않으므로 매수만 빼야 한다", () => {
-    // 티어 1만 보유($1,000): 직전 마감 예수금 $9,000. 티어 1 LOC 매도도 나가지만 빼지 않는다.
-    // 티어 2를 지정가 99.99로 floor(1,500 ÷ 99.99) = 15주 = $1,499.85
-    const state = createState({ holdings: [TIERS_1_TO_5[0]] });
-
-    expect(seedCutLimits(state, 100)).toEqual({ closedCash: 9_000, cashIfTodayBuyFills: 7_500.15 });
-  });
-
-  it("오늘이 시드 감액으로 사이클을 끝내는 날이면 두 경계가 모두 0이어야 한다", () => {
-    expect(seedCutLimits(effectiveDayState(8_500), 100)).toEqual({
-      closedCash: 0,
-      cashIfTodayBuyFills: 0,
+  it("오늘 먼저 줄인 시드가 있어도 직전 거래일의 시드로 경계를 내야 한다", () => {
+    // 오늘 이미 $8,500으로 줄여 오늘 상태의 사이클 자본은 $8,500이지만, 감액은 직전 거래일의
+    // 시드 $10,000에서 잰다 - 그날 주문표의 판정(capitalCut)과 같은 기준이다
+    expect(seedCutLimits(effectiveDayState(8_500), 10_000)).toEqual({
+      previousSeed: 10_000,
+      closedCash: 1_000,
     });
   });
 });
 
 describe("classifySeedChange - 시드 변경의 분류", () => {
-  // 직전 마감 예수금 $1,000, 오늘 매수가 체결되면 $0.10
-  const limits = { closedCash: 1_000, cashIfTodayBuyFills: 0.1 };
+  // 직전 거래일의 시드 $10,000, 직전 마감 예수금 $1,000
+  const limits = { previousSeed: 10_000, closedCash: 1_000 };
 
   it.each([
     ["늘리면 increase", 12_000, "increase"],
-    ["지금 시드와 같으면 keep", 10_000, "keep"],
-    ["오늘 매수가 체결돼도 남는 예수금 이내로 줄이면 keep", 9_999.9, "keep"],
-    ["오늘 매수가 체결돼야만 넘는 감액은 depends", 9_999.89, "depends"],
-    ["직전 마감 예수금과 같은 감액은 depends", 9_000, "depends"],
+    ["직전 거래일의 시드와 같으면 keep", 10_000, "keep"],
+    ["직전 마감 예수금 이내로 줄이면 keep", 9_500, "keep"],
+    ["직전 마감 예수금과 같은 감액은 keep", 9_000, "keep"],
     ["직전 마감 예수금보다 큰 감액은 ends", 8_999.99, "ends"],
   ])("%s", (_label, newSeed, kind) => {
-    expect(classifySeedChange(10_000, newSeed, limits)).toBe(kind);
-  });
-
-  it("오늘 매수가 없는 날은 depends가 나오지 않아야 한다", () => {
-    const sameLimits = { closedCash: 1_000, cashIfTodayBuyFills: 1_000 };
-
-    expect(classifySeedChange(10_000, 9_000, sameLimits)).toBe("keep");
-    expect(classifySeedChange(10_000, 8_999.99, sameLimits)).toBe("ends");
+    expect(classifySeedChange(newSeed, limits)).toBe(kind);
   });
 
   it("예수금이 0이면 어떤 감액도 ends여야 한다", () => {
-    const zero = { closedCash: 0, cashIfTodayBuyFills: 0 };
-
-    expect(classifySeedChange(10_000, 9_999.99, zero)).toBe("ends");
+    expect(classifySeedChange(9_999.99, { previousSeed: 10_000, closedCash: 0 })).toBe("ends");
   });
 });
 
-describe("mayEndCycle - 사이클을 끝낼 수 있어 확인을 받는 분류", () => {
+describe("mayEndCycle - 사이클을 끝내 확인을 받는 분류", () => {
   it.each([
     ["increase", false],
     ["keep", false],
-    ["depends", true],
     ["ends", true],
   ] as const)("%s는 %s", (kind, expected) => {
     expect(mayEndCycle(kind)).toBe(expected);
@@ -219,19 +194,12 @@ describe("mayEndCycle - 사이클을 끝낼 수 있어 확인을 받는 분류",
 });
 
 describe("needsSeedChangeConfirmation - 저장하기 전에 다시 확인받아야 하는지", () => {
-  // 사이클을 끝낼 가능성은 이어감 < 오늘 매수에 달림 < 사이클 끝 순서로 커진다.
-  // 사용자가 확인한 것보다 더 끝날 수 있는 분류가 되면 다시 묻고, 덜 끝나는 분류가 되면 저장한다
   it.each([
     ["increase", null, false],
     ["keep", null, false],
-    ["depends", null, true],
     ["ends", null, true],
-    ["increase", "depends", false],
-    ["keep", "depends", false],
-    ["depends", "depends", false],
-    ["ends", "depends", true],
+    ["increase", "ends", false],
     ["keep", "ends", false],
-    ["depends", "ends", false],
     ["ends", "ends", false],
   ] as const)("서버의 분류가 %s이고 확인한 분류가 %s이면 %s", (kind, confirmed, expected) => {
     expect(needsSeedChangeConfirmation(kind, confirmed)).toBe(expected);

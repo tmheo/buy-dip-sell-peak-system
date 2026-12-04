@@ -18,7 +18,6 @@ import TierHoldingsTable from "@/components/trading/TierHoldingsTable";
 import DailyOrdersTable from "@/components/trading/DailyOrdersTable";
 import ProfitStatusTable from "@/components/trading/ProfitStatusTable";
 import { calculateAssetValues } from "@/components/trading/asset-values";
-import { pendingSeedOrdersNote } from "@/components/trading/account-settings";
 import { formatSeedAmount } from "@/components/trading/format";
 import type { LatestClose } from "@/database/trading";
 import type {
@@ -87,11 +86,10 @@ async function errorMessage(response: Response): Promise<string | null> {
   return Object.values(result.details?.fieldErrors ?? {})[0]?.[0] ?? result.error ?? null;
 }
 
-/** 시드 변경 API의 409 본문 - 사이클을 끝낼 수 있는 감액이라며 지금의 분류로 다시 묻는다 */
+/** 시드 변경 API의 409 본문 - 사이클을 끝내는 감액이라며 지금의 분류로 다시 묻는다 */
 interface SeedChangeConflictBody {
   classification: CycleEndingSeedChange;
   seedCutLimits: SeedCutLimits;
-  effectiveDate: string;
 }
 
 export default function TradingDetailClient({
@@ -163,7 +161,8 @@ export default function TradingDetailClient({
   }, [fetchAccount]);
 
   /**
-   * 바꾼 것만 보낸다 - 시드는 적용일이 붙은 이력으로 따로 바꾼다 (ADR-0005).
+   * 바꾼 것만 보낸다 - 시드는 적용일이 붙은 이력으로 따로 바꾼다 (ADR-0005, ADR-0007).
+   * 바꾼 시드는 오늘 주문표부터 쓰이므로, 저장 뒤 주문표도 함께 다시 읽는다(fetchAccount).
    * 시드 변경이 확인을 요구하면(409) 알림창을 띄우지 않고 설정 카드가 다시 묻게 한다.
    */
   async function handleSave(changes: AccountSettingsChanges): Promise<AccountSettingsSaveResult> {
@@ -252,7 +251,6 @@ export default function TradingDetailClient({
 
   const { account, cash, latestClose, seedCutLimits, seedCutSettlement } = detail;
   const assetValues = calculateAssetValues(account.totalShares, cash, latestClose);
-  const pendingSeedNote = pendingSeedOrdersNote(account.seed);
 
   return (
     <div className="container py-4">
@@ -292,9 +290,6 @@ export default function TradingDetailClient({
           오늘은 시드를 {formatSeedAmount(account.seed.current)}로 줄여 사이클을 끝내는 날입니다.
           보유 티어를 모두 MOC로 팔고, 매수 주문은 내지 않습니다.
         </div>
-      )}
-      {pendingSeedNote && (
-        <div className="small text-secondary mb-2 text-keep-all">* {pendingSeedNote}</div>
       )}
       {ordersError && (
         <div className="alert alert-warning mb-4" role="alert">

@@ -625,7 +625,7 @@ describe("ChangeSeedCapitalSchema (ADR-0005)", () => {
   it.each([
     [1999.99, "시드 금액은 최소 $2,000 이상이어야 합니다"],
     [1_000_000_000.01, "시드 금액은 10억 이하여야 합니다"],
-    // 반올림해 받으면 지금 시드 10000과 같은 값이 적용 전 변경으로 남는다
+    // 반올림해 받으면 지금 시드 10000과 같은 값이 시드 변경으로 남는다
     [10_000.001, "시드 금액은 센트(소수 둘째 자리)까지만 입력할 수 있습니다"],
     [3_000.555, "시드 금액은 센트(소수 둘째 자리)까지만 입력할 수 있습니다"],
   ])("%s는 거부되어야 한다", (seedCapital, message) => {
@@ -642,13 +642,13 @@ describe("ChangeSeedCapitalSchema (ADR-0005)", () => {
     expect(ChangeSeedCapitalSchema.safeParse({}).success).toBe(false);
   });
 
-  it("확인한 분류는 오늘 매수에 달림(depends)이나 사이클 끝(ends)으로만 받아야 한다 (ADR-0006)", () => {
-    for (const confirmedClassification of ["depends", "ends", undefined]) {
+  it("확인한 분류는 사이클 끝(ends)으로만 받아야 한다 (ADR-0006, ADR-0007)", () => {
+    for (const confirmedClassification of ["ends", undefined]) {
       expect(
         ChangeSeedCapitalSchema.safeParse({ seedCapital: 3_000, confirmedClassification }).success
       ).toBe(true);
     }
-    for (const confirmedClassification of ["keep", "increase", true]) {
+    for (const confirmedClassification of ["depends", "keep", "increase", true]) {
       expect(
         ChangeSeedCapitalSchema.safeParse({ seedCapital: 3_000, confirmedClassification }).success
       ).toBe(false);

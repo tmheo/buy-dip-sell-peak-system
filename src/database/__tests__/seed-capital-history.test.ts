@@ -1,7 +1,7 @@
 /**
- * 시드 이력 저장 테스트 (ADR-0005, #116)
+ * 시드 이력 저장 테스트 (ADR-0005, ADR-0007, #116)
  *
- * 계좌를 만들 때 첫 줄을 쓰고, 시드 변경은 다음 거래일을 적용일로 한 줄을 쓴다.
+ * 계좌를 만들 때 첫 줄을 쓰고, 시드 변경은 바꾼 날을 적용일로 한 줄을 쓴다.
  * 오늘은 서버의 UTC 날짜지만, 테스트는 날짜를 정해 넘긴다.
  *
  * 화면용 읽기(getSeedStatus)의 "오늘 처음 적용됐나"는 가격 행 기준 직전 거래일로 판정하므로,
@@ -18,7 +18,7 @@ import { hasDb } from "@/test-utils/db";
 import { db, type DbExecutor } from "../db-drizzle";
 import * as schema from "../schema";
 import { users } from "../schema/auth";
-import { dailyPrices } from "../schema/index";
+import { dailyPrices, seedCapitalHistory } from "../schema/index";
 import type { CreateTradingAccountRequest, Ticker } from "@/types/trading";
 
 const TEST_USER_ID = randomUUID();
@@ -82,30 +82,25 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
     expect(account).not.toHaveProperty("seedCapital");
     expect(await trading.getSeedStatus(account, "2009-06-03")).toEqual({
       current: 10_000,
-      pending: null,
+      previous: 10_000,
       appliedToday: null,
-      changeEffectiveDate: "2009-06-04",
     });
     // 운용 시작일(2009-06-01)은 만든 날보다 앞이다
     expect(await seedOn(account, "2009-06-01")).toBe(10_000);
   });
 
-  it("바꾼 시드는 오늘이 아니라 다음 거래일부터 쓰인다", async () => {
+  it("바꾼 시드는 오늘 주문표부터 쓰이고, 전 거래일까지는 옛 시드다", async () => {
     const account = await trading.createTradingAccount(TEST_USER_ID, REQUEST, "2009-06-01");
 
     const seed = await trading.changeSeedCapital(account.id, TEST_USER_ID, 3_000, "2009-06-05");
 
-    expect(seed).toEqual({
-      current: 10_000,
-      pending: { seedCapital: 3_000, effectiveDate: "2009-06-08" },
-      appliedToday: null,
-      changeEffectiveDate: "2009-06-08",
-    });
-    expect(await seedOn(account, "2009-06-05")).toBe(10_000);
+    expect(seed?.current).toBe(3_000);
+    expect(await seedOn(account, "2009-06-04")).toBe(10_000);
+    expect(await seedOn(account, "2009-06-05")).toBe(3_000);
     expect(await seedOn(account, "2009-06-08")).toBe(3_000);
   });
 
-  it("적용 전 변경을 다시 바꾸면 덮어쓰고, 지금 시드로 되돌리면 지운다", async () => {
+  it("같은 날 다시 바꾸면 덮어쓰고, 오늘 전의 시드로 되돌리면 그날 줄을 지운다", async () => {
     const account = await trading.createTradingAccount(TEST_USER_ID, REQUEST, "2009-06-01");
     await trading.changeSeedCapital(account.id, TEST_USER_ID, 3_000, "2009-06-02");
 
@@ -115,7 +110,8 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
       5_000,
       "2009-06-02"
     );
-    expect(overwritten?.pending).toEqual({ seedCapital: 5_000, effectiveDate: "2009-06-03" });
+    expect(overwritten?.current).toBe(5_000);
+    expect(await seedOn(account, "2009-06-02")).toBe(5_000);
 
     const reverted = await trading.changeSeedCapital(
       account.id,
@@ -123,17 +119,29 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
       10_000,
       "2009-06-02"
     );
-    expect(reverted).toEqual({
-      current: 10_000,
-      pending: null,
-      appliedToday: null,
-      changeEffectiveDate: "2009-06-03",
-    });
-    expect(await seedOn(account, "2009-06-03")).toBe(10_000);
+    expect(reverted?.current).toBe(10_000);
+    const rows = await db
+      .select({ effectiveDate: seedCapitalHistory.effectiveDate })
+      .from(seedCapitalHistory)
+      .where(eq(seedCapitalHistory.accountId, account.id));
+    expect(rows).toEqual([{ effectiveDate: "2009-06-01" }]);
+  });
+
+  it("이 규칙 전에 저장된 적용 전 줄은 오늘 바꾸면 지워진다 (ADR-0007)", async () => {
+    const account = await trading.createTradingAccount(TEST_USER_ID, REQUEST, "2009-06-01");
+    // ADR-0005로 06-02에 바꿔 06-03에 적용될 줄
+    await db
+      .insert(seedCapitalHistory)
+      .values({ accountId: account.id, effectiveDate: "2009-06-03", seedCapital: 3_000 });
+
+    await trading.changeSeedCapital(account.id, TEST_USER_ID, 5_000, "2009-06-02");
+
+    expect(await seedOn(account, "2009-06-02")).toBe(5_000);
+    expect(await seedOn(account, "2009-06-03")).toBe(5_000);
   });
 
   it("보유 티어가 있어도 시드를 바꾼다 - 사이클 중 변경 (ADR-0004, #117)", async () => {
-    // 사이클을 끝낼 수 있는 감액인지 묻는 일은 호출 경로(시드 변경 API)가 한다
+    // 사이클을 끝내는 감액인지 묻는 일은 호출 경로(시드 변경 API)가 한다
     const account = await trading.createTradingAccount(TEST_USER_ID, REQUEST, "2009-06-01");
     await trading.updateTierHolding(account.id, 1, {
       buyPrice: 100,
@@ -143,8 +151,8 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
 
     const changed = await trading.changeSeedCapital(account.id, TEST_USER_ID, 3_000, "2009-06-02");
 
-    expect(changed?.pending).toEqual({ seedCapital: 3_000, effectiveDate: "2009-06-03" });
-    expect(await seedOn(account, "2009-06-03")).toBe(3_000);
+    expect(changed?.current).toBe(3_000);
+    expect(await seedOn(account, "2009-06-02")).toBe(3_000);
   });
 
   it("다른 사용자의 계좌는 바꾸지 않는다", async () => {
@@ -153,10 +161,10 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
     expect(
       await trading.changeSeedCapital(account.id, OTHER_USER_ID, 3_000, "2009-06-02")
     ).toBeNull();
-    expect(await seedOn(account, "2009-06-03")).toBe(10_000);
+    expect(await seedOn(account, "2009-06-02")).toBe(10_000);
   });
 
-  it("같은 계좌의 동시 변경은 차례로 처리되어 적용 전 줄을 하나만 남긴다", async () => {
+  it("같은 계좌의 동시 변경은 차례로 처리되어 그날 줄을 하나만 남긴다", async () => {
     const account = await trading.createTradingAccount(TEST_USER_ID, REQUEST, "2009-06-01");
     const [{ pid }] = await db.execute<{ pid: number }>(sql`select pg_backend_pid() as pid`);
     let appChange: ReturnType<typeof trading.changeSeedCapital> | undefined;
@@ -169,13 +177,8 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
     });
 
     // 나중에 끝난 변경이 먼저 커밋된 변경을 덮어쓴다
-    expect((await appChange!)?.pending).toEqual({
-      seedCapital: 3_000,
-      effectiveDate: "2009-06-03",
-    });
-    expect(await trading.getSeedStatus(account, "2009-06-02")).toMatchObject({
-      pending: { seedCapital: 3_000, effectiveDate: "2009-06-03" },
-    });
+    expect((await appChange!)?.current).toBe(3_000);
+    expect((await trading.getSeedStatus(account, "2009-06-02")).current).toBe(3_000);
   });
 
   describe("오늘 처음 적용된 시드 (getSeedStatus의 appliedToday)", () => {
@@ -208,12 +211,12 @@ describe.skipIf(!hasDb)("시드 이력 저장", () => {
       }
     });
 
-    it("적용일이 휴장일이면 그다음 거래일에 새 시드가 오늘 처음 적용됐다고 보인다", async () => {
+    it("휴장일에 바꾸면 그다음 거래일에 새 시드가 오늘 처음 적용됐다고 보인다", async () => {
       const account = await trading.createTradingAccount(TEST_USER_ID, REQUEST, "2009-06-01");
-      // 목요일에 바꿔 적용일은 금요일
-      await trading.changeSeedCapital(account.id, TEST_USER_ID, 3_000, "2009-06-04");
-      // 금요일에 다시 바꿔 적용일은 월요일(휴장)
-      await trading.changeSeedCapital(account.id, TEST_USER_ID, 8_000, "2009-06-05");
+      // 금요일에 바꾼다 - 금요일 주문표부터 쓰인다
+      await trading.changeSeedCapital(account.id, TEST_USER_ID, 3_000, "2009-06-05");
+      // 월요일(휴장)에 다시 바꾼다
+      await trading.changeSeedCapital(account.id, TEST_USER_ID, 8_000, "2009-06-08");
 
       expect((await trading.getSeedStatus(account, "2009-06-05")).appliedToday).toEqual({
         previous: 10_000,

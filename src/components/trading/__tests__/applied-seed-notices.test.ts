@@ -26,38 +26,35 @@ const LOSS_SETTLEMENT: SeedCutSettlement = {
 };
 
 describe("appliedSeedNotice()", () => {
-  it("줄인 시드가 처음 쓰이는 날에는 감액분을 이제 출금해도 된다고 안내한다", () => {
+  it("줄인 시드가 처음 쓰이는 날에는 감액분을 출금해도 된다고 안내한다", () => {
     const applied: SeedStatus = {
       current: 8_000,
-      pending: null,
+      previous: 10_000,
       appliedToday: { previous: 10_000, current: 8_000 },
-      changeEffectiveDate: "2026-11-12",
     };
 
     expect(appliedSeedNotice(applied, false)).toBe(
-      "오늘부터 시드는 $8,000입니다. 전 거래일 주문이 체결됐으니 이제 $2,000를 출금해도 됩니다."
+      "오늘부터 시드는 $8,000입니다. 아직 출금하지 않았다면 $2,000를 출금해도 됩니다."
     );
   });
 
-  it("늘린 시드가 처음 쓰이는 날에는 아직 입금하지 않았으면 입금하라고 안내한다", () => {
+  it("늘린 시드가 처음 쓰이는 날에는 아직 입금하지 않았으면 오늘 주문 전에 입금하라고 안내한다", () => {
     const applied: SeedStatus = {
       current: 12_000,
-      pending: null,
+      previous: 10_000,
       appliedToday: { previous: 10_000, current: 12_000 },
-      changeEffectiveDate: "2026-11-12",
     };
 
     expect(appliedSeedNotice(applied, false)).toBe(
-      "오늘부터 시드는 $12,000입니다. 아직 입금하지 않았다면 $2,000를 입금하세요."
+      "오늘부터 시드는 $12,000입니다. 아직 입금하지 않았다면 오늘 주문을 내기 전에 $2,000를 입금하세요."
     );
   });
 
   it("시드 감액으로 사이클을 끝내는 날에는 감액분을 아직 출금할 수 없으므로 안내하지 않는다", () => {
     const applied: SeedStatus = {
       current: 3_000,
-      pending: null,
+      previous: 10_000,
       appliedToday: { previous: 10_000, current: 3_000 },
-      changeEffectiveDate: "2026-11-12",
     };
 
     expect(appliedSeedNotice(applied, true)).toBeNull();
@@ -66,9 +63,8 @@ describe("appliedSeedNotice()", () => {
   it("오늘 처음 쓰이는 새 시드가 없으면 안내하지 않는다", () => {
     const settled: SeedStatus = {
       current: 10_000,
-      pending: null,
+      previous: 10_000,
       appliedToday: null,
-      changeEffectiveDate: "2026-11-12",
     };
 
     expect(appliedSeedNotice(settled, false)).toBeNull();

@@ -1,10 +1,10 @@
 /**
- * 시드 이력 규칙 테스트 (ADR-0005, #116)
+ * 시드 이력 규칙 테스트 (ADR-0005, ADR-0007, #116)
  *
  * 시드는 적용일이 붙은 이력으로 남는다. 이 파일은 DB 없이 이력을 읽고 바꾸는 규칙만 본다.
  * - 어느 날 D의 시드 = 적용일이 D 이하인 가장 최근 줄, 없으면 첫 줄
- * - 바꾼 시드의 적용일 = 바꾼 날(서버 UTC 날짜)의 다음 거래일 (휴장일은 알 수 없어 주말만 건너뛴다)
- * - 적용 전 줄은 많아야 하나이고, 새 변경이 덮어쓴다. 지금 시드로 되돌리면 지운다.
+ * - 바꾼 시드의 적용일 = 바꾼 날(서버 UTC 날짜) - 그날 주문표부터 쓰인다(ADR-0007)
+ * - 같은 날 다시 바꾸면 그날 줄을 덮어쓰고, 오늘 전의 시드로 되돌리면 그날 줄을 지운다.
  *
  * 날짜: 2026-11-10은 화요일, 2026-11-13은 금요일, 2026-11-16은 월요일이다.
  */
@@ -83,88 +83,104 @@ describe("seedCapitalAndCutOn - 그날 줄어든 사이클 자본 (ADR-0006, #11
 });
 
 describe("changeSeedHistory", () => {
-  it("오늘 바꾼 시드는 오늘 주문표에 쓰이지 않는다", () => {
+  it("오늘 바꾼 시드는 오늘 주문표부터 쓰인다", () => {
     const history = changeSeedHistory(CREATED, 3_000, "2026-11-10");
 
-    expect(seedCapitalOn(history, "2026-11-10")).toBe(10_000);
-    expect(seedCapitalOn(history, "2026-11-11")).toBe(3_000);
+    expect(history).toEqual([...CREATED, { effectiveDate: "2026-11-10", seedCapital: 3_000 }]);
+    expect(seedCapitalOn(history, "2026-11-09")).toBe(10_000);
+    expect(seedCapitalOn(history, "2026-11-10")).toBe(3_000);
   });
 
-  it("금요일과 주말에 바꾼 시드는 월요일부터 쓰인다 - 휴장일은 알 수 없어 주말만 건너뛴다", () => {
-    for (const today of ["2026-11-13", "2026-11-14", "2026-11-15"]) {
-      expect(changeSeedHistory(CREATED, 3_000, today)).toEqual([
-        ...CREATED,
-        { effectiveDate: "2026-11-16", seedCapital: 3_000 },
-      ]);
-    }
-  });
-
-  it("적용 전 변경이 있으면 새 변경이 덮어쓴다 - 한 번도 쓰이지 않은 값은 남기지 않는다", () => {
-    const pending = changeSeedHistory(CREATED, 3_000, "2026-11-10");
-
-    expect(changeSeedHistory(pending, 5_000, "2026-11-10")).toEqual([
+  it("주말에 바꿔도 바꾼 날이 적용일이다 - 그다음 거래일 주문표가 처음 쓴다", () => {
+    expect(changeSeedHistory(CREATED, 3_000, "2026-11-14")).toEqual([
       ...CREATED,
-      { effectiveDate: "2026-11-11", seedCapital: 5_000 },
+      { effectiveDate: "2026-11-14", seedCapital: 3_000 },
     ]);
   });
 
-  it("지금 적용 중인 시드로 바꾸면 적용 전 변경만 지운다(되돌리기)", () => {
-    const pending = changeSeedHistory(CREATED, 3_000, "2026-11-10");
+  it("같은 날 다시 바꾸면 그날 줄을 덮어쓴다", () => {
+    const first = changeSeedHistory(CREATED, 3_000, "2026-11-10");
 
-    expect(changeSeedHistory(pending, 10_000, "2026-11-10")).toEqual(CREATED);
+    expect(changeSeedHistory(first, 5_000, "2026-11-10")).toEqual([
+      ...CREATED,
+      { effectiveDate: "2026-11-10", seedCapital: 5_000 },
+    ]);
   });
 
-  it("적용 전 변경 없이 지금 시드를 다시 보내면 아무것도 바뀌지 않는다", () => {
+  it("같은 날 오늘 전의 시드로 되돌리면 그날 줄을 지운다", () => {
+    const first = changeSeedHistory(CREATED, 3_000, "2026-11-10");
+
+    expect(changeSeedHistory(first, 10_000, "2026-11-10")).toEqual(CREATED);
+  });
+
+  it("지금 시드를 다시 보내면 아무것도 바뀌지 않는다", () => {
     expect(changeSeedHistory(CREATED, 10_000, "2026-11-10")).toEqual(CREATED);
   });
 
-  it("이미 적용된 줄은 고치지 않는다", () => {
+  it("계좌를 만든 날 바꾸면 첫 시드를 전날 줄로 남긴다 - 운용 시작일부터의 지난 날짜는 첫 시드 그대로다", () => {
+    const createdToday = [{ effectiveDate: "2026-11-10", seedCapital: 10_000 }];
+
+    const changed = changeSeedHistory(createdToday, 3_000, "2026-11-10");
+
+    expect(changed).toEqual([
+      { effectiveDate: "2026-11-09", seedCapital: 10_000 },
+      { effectiveDate: "2026-11-10", seedCapital: 3_000 },
+    ]);
+    // 운용 시작일(2026-11-02)은 만든 날보다 앞이다
+    expect(seedCapitalOn(changed, "2026-11-02")).toBe(10_000);
+    // 같은 날 되돌리면 첫 시드만 남는다
+    expect(changeSeedHistory(changed, 10_000, "2026-11-10")).toEqual([
+      { effectiveDate: "2026-11-09", seedCapital: 10_000 },
+    ]);
+    // 바꾸지 않으면 그대로다
+    expect(changeSeedHistory(createdToday, 10_000, "2026-11-10")).toEqual(createdToday);
+  });
+
+  it("오늘 전의 줄은 고치지 않는다", () => {
     const applied = [...CREATED, { effectiveDate: "2026-11-05", seedCapital: 3_000 }];
 
     expect(changeSeedHistory(applied, 10_000, "2026-11-10")).toEqual([
       ...applied,
-      { effectiveDate: "2026-11-11", seedCapital: 10_000 },
+      { effectiveDate: "2026-11-10", seedCapital: 10_000 },
+    ]);
+  });
+
+  it("이 규칙 전에 저장된 적용 전 줄은 오늘 바꾸면 지워진다", () => {
+    const legacyPending = [...CREATED, { effectiveDate: "2026-11-11", seedCapital: 3_000 }];
+
+    expect(changeSeedHistory(legacyPending, 5_000, "2026-11-10")).toEqual([
+      ...CREATED,
+      { effectiveDate: "2026-11-10", seedCapital: 5_000 },
     ]);
   });
 });
 
 describe("seedStatus", () => {
-  it("적용 전 변경이 있으면 지금 시드와 함께 그 변경과 적용일을 보인다", () => {
+  it("오늘 바꾸면 오늘의 시드가 바로 바뀌고 오늘 처음 적용됐다고 보인다", () => {
     const history = changeSeedHistory(CREATED, 3_000, "2026-11-10");
 
     expect(seedStatus(history, "2026-11-10", "2026-11-09")).toEqual({
-      current: 10_000,
-      pending: { seedCapital: 3_000, effectiveDate: "2026-11-11" },
-      appliedToday: null,
-      changeEffectiveDate: "2026-11-11",
-    });
-  });
-
-  it("오늘 바꾸면 새 시드가 쓰이기 시작하는 날을 보인다 - 금요일과 주말에 바꾸면 월요일이다", () => {
-    expect(seedStatus(CREATED, "2026-11-12", "2026-11-11").changeEffectiveDate).toBe("2026-11-13");
-    expect(seedStatus(CREATED, "2026-11-13", "2026-11-12").changeEffectiveDate).toBe("2026-11-16");
-    expect(seedStatus(CREATED, "2026-11-14", "2026-11-13").changeEffectiveDate).toBe("2026-11-16");
-  });
-
-  it("적용일에는 새 시드가 오늘 처음 적용됐다고 보인다", () => {
-    const history = changeSeedHistory(CREATED, 3_000, "2026-11-10");
-
-    expect(seedStatus(history, "2026-11-11", "2026-11-10")).toEqual({
       current: 3_000,
-      pending: null,
+      previous: 10_000,
       appliedToday: { previous: 10_000, current: 3_000 },
-      changeEffectiveDate: "2026-11-12",
     });
     // 그다음 거래일에는 직전 거래일에도 새 시드였다
-    expect(seedStatus(history, "2026-11-12", "2026-11-11").appliedToday).toBeNull();
+    expect(seedStatus(history, "2026-11-11", "2026-11-10").appliedToday).toBeNull();
   });
 
-  it("적용일이 휴장일이면 그다음 거래일이 실제 첫 적용일이다", () => {
-    // 금요일에 바꿔 적용일이 월요일(2026-11-16)인데 그날이 휴장이라 가격 행이 없다
-    const history = changeSeedHistory(CREATED, 3_000, "2026-11-13");
+  it("바꾸지 않았으면 직전 거래일의 시드와 오늘의 시드가 같다", () => {
+    expect(seedStatus(CREATED, "2026-11-10", "2026-11-09")).toEqual({
+      current: 10_000,
+      previous: 10_000,
+      appliedToday: null,
+    });
+  });
 
-    // 화요일의 직전 거래일(가격 행 기준)은 금요일이다
-    expect(seedStatus(history, "2026-11-17", "2026-11-13").appliedToday).toEqual({
+  it("휴장일에 바꿨으면 그다음 거래일이 실제 첫 적용일이다", () => {
+    // 토요일(2026-11-14)에 바꿨다. 월요일의 직전 거래일(가격 행 기준)은 금요일이다
+    const history = changeSeedHistory(CREATED, 3_000, "2026-11-14");
+
+    expect(seedStatus(history, "2026-11-16", "2026-11-13").appliedToday).toEqual({
       previous: 10_000,
       current: 3_000,
     });
@@ -173,7 +189,11 @@ describe("seedStatus", () => {
   it("직전 거래일을 모르면(가격 행이 없으면) 오늘 적용 여부를 보이지 않는다", () => {
     const history = changeSeedHistory(CREATED, 3_000, "2026-11-10");
 
-    expect(seedStatus(history, "2026-11-11", null).appliedToday).toBeNull();
+    expect(seedStatus(history, "2026-11-10", null)).toEqual({
+      current: 3_000,
+      previous: 3_000,
+      appliedToday: null,
+    });
   });
 
   it("같은 시드로 바뀐 줄은 새로 적용됐다고 보지 않는다", () => {
