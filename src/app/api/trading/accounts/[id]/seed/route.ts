@@ -33,6 +33,8 @@ const CONFIRMATION_MESSAGES: Record<CycleEndingSeedChange, string> = {
  * 사이클을 끝내는 감액인데 사용자가 그것을 확인하지 않았으면(confirmedClassification) 409
  * { error, classification, seedCutLimits }로 거절한다 - 오래 열려 있던 화면이 사용자에게 지금의
  * 분류로 다시 묻게 하려는 것이다.
+ *
+ * 오늘 주문이 이미 체결 처리됐으면 422로 거절한다 - 체결은 오늘의 시드로 기록됐다.
  */
 export async function PUT(request: Request, { params }: RouteParams): Promise<NextResponse> {
   const userId = await getAuthUserId();
@@ -62,6 +64,16 @@ export async function PUT(request: Request, { params }: RouteParams): Promise<Ne
     );
     if (!outcome) {
       return notFoundResponse("Account");
+    }
+
+    if (outcome.status === "todayExecuted") {
+      return NextResponse.json(
+        {
+          error:
+            "오늘 주문이 이미 체결 처리되어 오늘은 시드를 바꿀 수 없습니다. 다음 거래일 주문표가 나온 뒤(한국 시각 09:00 이후) 바꿔 주세요",
+        },
+        { status: 422 }
+      );
     }
 
     if (outcome.status === "needsConfirmation") {

@@ -9,6 +9,7 @@
 
 import {
   changeSeedCapital,
+  getDailyOrders,
   getSeedStatus,
   getTradingAccountById,
   runInReadSnapshot,
@@ -58,10 +59,12 @@ export async function loadCycleStateWithSeedCutLimits(
 /**
  * 시드 변경 결과.
  * needsConfirmation은 사이클을 끝내는 감액인데 사용자가 그것을 확인하지 않아 쓰지 않았다는
- * 뜻이고, 서버가 새로 계산한 분류와 감액 경계를 담는다.
+ * 뜻이고, 서버가 새로 계산한 분류와 감액 경계를 담는다. todayExecuted는 오늘 주문이 이미 체결
+ * 처리돼 쓰지 않았다는 뜻이다.
  */
 export type SeedChangeOutcome =
   | { status: "changed"; seed: SeedStatus }
+  | { status: "todayExecuted" }
   | {
       status: "needsConfirmation";
       classification: CycleEndingSeedChange;
@@ -74,6 +77,10 @@ export type SeedChangeOutcome =
  * 사이클 중 감액은 오늘의 사이클 상태로 감액 경계를 새로 계산해 분류하고, 사이클을 끝내는 감액이면
  * 사용자가 그것을 확인했을 때만 쓴다(needsSeedChangeConfirmation) - 화면이 경계를 보인 뒤 일일
  * 마감이 돌아 경계가 바뀌었을 수 있어, 서버가 지금의 분류로 다시 묻게 한다. 사이클 사이에는 묻지 않는다.
+ *
+ * 오늘 주문이 이미 체결 처리됐으면(오늘 종가가 적재된 뒤 체결 API로 처리한 경우) 바꾸지 않는다.
+ * 체결은 오늘의 시드로 기록됐고 체결된 주문표는 다시 만들지 않으므로, 오늘 시드를 바꾸면 이력과
+ * 체결 기록이 어긋나고 감액 경계도 직전 마감이 아닌 오늘 체결 뒤의 예수금으로 계산된다.
  *
  * 분류와 쓰기는 한 트랜잭션이 아니다. 그 사이에 일일 마감이 끝나 보유가 바뀌어도 판정은
  * 그날 주문표가 그날의 상태로 다시 하므로 규칙이 어긋나지 않는다 - 이 분류는 사용자에게
@@ -94,10 +101,17 @@ export async function changeSeed(
   const judged = await runInReadSnapshot(async (snapshot) => {
     const account = await getTradingAccountById(accountId, userId, snapshot);
     if (!account) return null;
-    return loadCycleStateWithSeedCutLimits(account, today, snapshot);
+    const [loaded, todayOrders] = await Promise.all([
+      loadCycleStateWithSeedCutLimits(account, today, snapshot),
+      getDailyOrders(account.id, today, snapshot),
+    ]);
+    return { ...loaded, todayExecuted: todayOrders.some((order) => order.executed) };
   });
   if (!judged) {
     return null;
+  }
+  if (judged.todayExecuted) {
+    return { status: "todayExecuted" };
   }
 
   const { seedCutLimits: limits } = judged;

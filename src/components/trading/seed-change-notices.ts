@@ -66,11 +66,12 @@ export function seedChangeNotice(input: SeedChangeInput): SeedChangeNotice | nul
   const kind = classifySeedChange(newSeed, limits);
   const diff = formatSeedAmount(change.abs().toNumber());
   if (kind === "ends") {
+    const cut = formatSeedAmount(new Decimal(limits.previousSeed).sub(newSeed).toNumber());
     return {
       kind,
-      title: `시드를 ${diff} 줄입니다 - 사이클이 끝납니다`,
+      title: `시드를 ${diff} ${change.gt(0) ? "늘립니다" : "줄입니다"} - 사이클이 끝납니다`,
       lines: [
-        `감액이 직전 마감 예수금 ${formatCurrency(limits.closedCash)}보다 큽니다.`,
+        `직전 거래일의 시드에서 줄인 ${cut}가 직전 마감 예수금 ${formatCurrency(limits.closedCash)}보다 큽니다.`,
         `오늘 주문표가 매수 없이 보유 티어를 모두 MOC로 팔고 사이클이 끝납니다. 그다음 거래일부터 새 시드 ${formatSeedAmount(newSeed)}로 다음 사이클을 시작합니다.`,
         "출금할 금액은 매도 가격에 달려 있어 매도가 체결된 뒤 알려 드립니다.",
       ],

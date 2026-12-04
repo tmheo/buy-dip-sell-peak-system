@@ -23,7 +23,7 @@ import { hasDb } from "@/test-utils/db";
 import { mockLoggedIn, mockLoggedOut } from "@/lib/__tests__/auth-mock";
 import { db } from "@/database/db-drizzle";
 import { users } from "@/database/schema/auth";
-import { dailyPrices } from "@/database/schema/index";
+import { dailyOrders, dailyPrices } from "@/database/schema/index";
 
 const OWNER_ID = randomUUID();
 const OTHER_USER_ID = randomUUID();
@@ -357,6 +357,28 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed - 사이클 중 감
 
     const kept = await put(id, { seedCapital: 10_000 });
     expect(kept.status).toBe(200);
+  });
+
+  it("오늘 주문이 이미 체결 처리됐으면 422를 돌려주고 시드를 바꾸지 않아야 한다", async () => {
+    // 오늘 종가가 적재된 뒤 체결 API로 오늘 주문을 처리한 경우다. 체결은 오늘의 시드로 기록됐다
+    const id = await createAccountInCycle();
+    await db.insert(dailyOrders).values({
+      accountId: id,
+      date: CYCLE_TODAY,
+      tier: 2,
+      type: "BUY",
+      orderMethod: "LOC",
+      limitPrice: 99.99,
+      shares: 20,
+      executed: true,
+      executedPrice: 99,
+    });
+
+    const response = await put(id, { seedCapital: 15_000 });
+
+    expect(response.status).toBe(422);
+    expect(typeof (await response.json()).error).toBe("string");
+    expect(await todaySeed(id)).toBe(20_000);
   });
 
   it("다른 사용자의 계좌는 분류하기 전에 404를 돌려줘야 한다", async () => {
