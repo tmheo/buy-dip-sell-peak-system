@@ -252,8 +252,8 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts/[id]", () => {
     }
   });
 
-  it("계좌에 오늘의 시드와 적용 전 변경을 붙여 돌려줘야 한다 (ADR-0005)", async () => {
-    // 오늘은 서버의 UTC 날짜다 - 금요일로 정해 적용일이 월요일이 되게 한다
+  it("계좌에 오늘 바꾼 시드를 오늘의 시드로 붙여 돌려줘야 한다 (ADR-0007)", async () => {
+    // 오늘은 서버의 UTC 날짜다 - 금요일로 정한다. 바꾼 시드는 그날 주문표부터 쓰인다
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2026-11-13T12:00:00Z"));
     try {
@@ -273,24 +273,18 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts/[id]", () => {
       expect(response.status).toBe(200);
       const body = await response.json();
       expect(body.account).not.toHaveProperty("seedCapital");
-      expect(body.account.seed).toEqual({
-        current: 10_000,
-        pending: { seedCapital: 3_000, effectiveDate: "2026-11-16" },
-        appliedToday: null,
-        // 지금 다시 바꿔도 같은 날부터 쓰인다 - 화면은 이 날짜로 적용일을 안내한다
-        changeEffectiveDate: "2026-11-16",
-      });
+      // 직전 거래일(previous, appliedToday)은 가격 행으로 찾으므로 여기서는 오늘의 시드만 본다
+      expect(body.account.seed.current).toBe(3_000);
       // 예수금은 오늘의 시드로 계산한다
-      expect(body.cashBreakdown.cycleCapital).toBe(10_000);
+      expect(body.cashBreakdown.cycleCapital).toBe(3_000);
     } finally {
       vi.useRealTimers();
     }
   });
 
-  it("사이클 중이면 오늘 시드를 줄일 때의 감액 경계를 함께 돌려줘야 한다 (ADR-0006)", async () => {
+  it("사이클 중이면 오늘 시드를 줄일 때의 감액 경계를 함께 돌려줘야 한다 (ADR-0006, ADR-0007)", async () => {
     // Pro1 시드 $20,000, 티어 1을 $100 × 100주 보유: 직전 마감 예수금 $10,000.
-    // 오늘 주문표의 티어 2 매수: 지정가 $99.99로 floor(2,000 ÷ 99.99) = 20주 = $1,999.80
-    // → 체결된다고 치면 예수금 $8,000.20. 직전 종가는 SOXL 상장 이전 날짜의 합성 시세다.
+    // 직전 거래일(가격 행 기준)은 SOXL 상장 이전 날짜에 넣은 합성 시세로 찾는다.
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(new Date("2009-12-11T12:00:00Z"));
     const inserted = await db
@@ -329,19 +323,18 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts/[id]", () => {
       const inCycleBody = await (await get(inCycle.id)).json();
       const betweenBody = await (await get(betweenCycles.id)).json();
 
-      expect(inCycleBody.seedCutLimits).toEqual({
-        closedCash: 10_000,
-        cashIfTodayBuyFills: 8_000.2,
-      });
+      expect(inCycleBody.seedCutLimits).toEqual({ previousSeed: 20_000, closedCash: 10_000 });
       expect(betweenBody.seedCutLimits).toBeNull();
 
-      // 주말(2009-12-12, 토)에는 오늘 주문표가 체결되지 않아 오늘 매수가 없다
-      vi.setSystemTime(new Date("2009-12-12T12:00:00Z"));
-      const weekendBody = await (await get(inCycle.id)).json();
-      expect(weekendBody.seedCutLimits).toEqual({
-        closedCash: 10_000,
-        cashIfTodayBuyFills: 10_000,
+      // 오늘 먼저 줄여 두어도 감액은 직전 거래일의 시드에서 잰다
+      await trading.changeSeedCapital(inCycle.id, OWNER_ID, 15_000, "2009-12-11");
+      const changedBody = await (await get(inCycle.id)).json();
+      expect(changedBody.account.seed).toEqual({
+        current: 15_000,
+        previous: 20_000,
+        appliedToday: { previous: 20_000, current: 15_000 },
       });
+      expect(changedBody.seedCutLimits).toEqual({ previousSeed: 20_000, closedCash: 10_000 });
     } finally {
       vi.useRealTimers();
       if (inserted.length > 0) {
@@ -356,7 +349,7 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts/[id]", () => {
   });
 
   it("앞 사이클이 시드 감액으로 끝났으면 시드 감액 정산을 함께 돌려줘야 한다 (#118)", async () => {
-    // 시드 $10,000 → $3,000(09-16에 바꿔 09-17부터). 09-17 아침 투자 중 $3,960 > $3,000이라
+    // 시드 $10,000 → $3,000(09-17에 바꿔 그날부터). 09-17 아침 투자 중 $3,960 > $3,000이라
     // 그날 두 티어를 모두 팔았다: 티어 1 $100 × 20주를 $97.50(-$50), 티어 2 $98 × 20주를
     // $93.49(-$90.20). 출금액 = 10,000 - 140.20 - 3,000 = $6,859.80.
     // 직전 거래일은 가격 행으로 찾으므로 SOXL 상장 이전 날짜에 합성 시세를 넣는다.
@@ -389,7 +382,7 @@ describe.skipIf(!hasDb)("GET /api/trading/accounts/[id]", () => {
         },
         "2009-09-14"
       );
-      await trading.changeSeedCapital(account.id, OWNER_ID, 3_000, "2009-09-16");
+      await trading.changeSeedCapital(account.id, OWNER_ID, 3_000, "2009-09-17");
       const sales = [
         { tier: 1, buyDate: "2009-09-14", buyPrice: 100, shares: 20, sellPrice: 97.5 },
         { tier: 2, buyDate: "2009-09-15", buyPrice: 98, shares: 20, sellPrice: 93.49 },

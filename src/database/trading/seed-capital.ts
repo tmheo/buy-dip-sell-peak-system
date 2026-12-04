@@ -1,16 +1,16 @@
 /**
- * 시드 이력 (ADR-0005, #116)
+ * 시드 이력 (ADR-0005, ADR-0007, #116)
  *
  * 시드 금액은 적용일이 붙은 이력으로 남는다. 바꾼 시드는 바꾼 날(서버의 UTC 날짜)의
- * 다음 거래일 주문표부터 쓰이고, 그 전까지의 주문표와 체결은 옛 시드로 한다.
+ * 주문표부터 쓰이고, 그 전 거래일까지의 주문표와 체결은 옛 시드로 한다(ADR-0007).
  * 어느 날의 사이클 자본은 언제나 이 이력에서 그날의 시드를 읽는다 - 계좌에 "지금 시드"를
  * 두지 않아, 지난 날짜에 지금 시드를 쓰는 길이 구조로 막힌다.
  */
 
 import Decimal from "decimal.js";
-import { and, asc, eq, gt } from "drizzle-orm";
+import { and, asc, eq, inArray } from "drizzle-orm";
 
-import { getNextWeekday } from "@/lib/date";
+import { formatUtcDate } from "@/lib/date";
 import type { SeedHistoryEntry, SeedStatus, TradingAccount } from "@/types/trading";
 
 import { db, type DbExecutor } from "../db-drizzle";
@@ -67,23 +67,21 @@ export function seedCapitalAndCutOn(
   return { seedCapital, capitalCut: Decimal.max(0, cut).toNumber() };
 }
 
-/**
- * 오늘 시드를 바꾸면 새 시드가 쓰이기 시작하는 날(적용일) - 오늘의 다음 거래일이다.
- * 앞으로의 휴장일은 알 수 없으므로 주말만 건너뛴다 - 적용일이 휴장일이면 그다음 거래일이
- * 실제 첫 적용일이 된다(seedStatus).
- *
- * @param today - 바꾸는 날 (서버의 UTC 날짜, YYYY-MM-DD)
- */
-export function seedChangeEffectiveDate(today: string): string {
-  return getNextWeekday(today);
+/** 날짜의 전날 (YYYY-MM-DD, UTC 달력 기준) */
+function dayBefore(date: string): string {
+  const [y, m, d] = date.split("-").map(Number);
+  return formatUtcDate(new Date(Date.UTC(y, m - 1, d - 1)));
 }
 
 /**
- * 시드를 바꾼 뒤의 이력.
- * 적용일은 seedChangeEffectiveDate(오늘)이다.
- * 적용 전 줄(적용일이 오늘 뒤)은 많아야 하나이고, 새 변경이 그 줄을 지우고 쓴다.
- * 새 시드가 오늘의 시드와 같으면 적용 전 줄만 지운다(되돌리기).
- * 오늘 이하의 줄은 이미 주문표에 쓰였을 수 있으므로 고치지 않는다.
+ * 시드를 바꾼 뒤의 이력 (ADR-0007).
+ * 새 시드의 적용일은 오늘이다. 오늘 이후의 줄(같은 날 먼저 바꾼 줄, 이 규칙 전에 저장된 적용
+ * 전 줄)은 지우고 오늘 줄 하나로 덮어쓴다. 새 시드가 오늘 전의 시드와 같으면 오늘 줄도 두지
+ * 않는다(같은 날 바꾼 것을 되돌리기).
+ *
+ * 오늘 전의 날짜에 쓰이는 시드는 바뀌지 않는다 - 지난 주문표와 체결에 쓰였을 수 있다. 계좌를 오늘
+ * 만들어 오늘 전의 줄이 없으면 첫 줄이 운용 시작일부터의 지난 날짜에 쓰이고 있으므로, 오늘 줄로
+ * 덮어쓰기 전에 그 시드를 전날 줄로 남긴다.
  *
  * @param history - 지금의 시드 이력
  * @param seedCapital - 새 시드
@@ -94,18 +92,29 @@ export function changeSeedHistory(
   seedCapital: number,
   today: string
 ): SeedHistoryEntry[] {
-  const kept = history.filter((entry) => entry.effectiveDate <= today);
   if (seedCapital === seedCapitalOn(history, today)) {
+    return history.filter((entry) => entry.effectiveDate <= today);
+  }
+  const beforeToday = history.filter((entry) => entry.effectiveDate < today);
+  const kept =
+    beforeToday.length > 0
+      ? beforeToday
+      : [
+          {
+            effectiveDate: dayBefore(today),
+            seedCapital: seedCapitalOn(history, dayBefore(today)),
+          },
+        ];
+  if (seedCapital === seedCapitalOn(kept, today)) {
     return kept;
   }
-  return [...kept, { effectiveDate: seedChangeEffectiveDate(today), seedCapital }];
+  return [...kept, { effectiveDate: today, seedCapital }];
 }
 
 /**
  * 화면에 보일 시드 상태.
- * 오늘 바꾸면 쓰이기 시작하는 날(changeEffectiveDate)은 seedChangeEffectiveDate(오늘)이다.
  * 오늘 새 시드가 처음 적용됐는지는 "직전 거래일의 시드 ≠ 오늘의 시드"로 판정한다 -
- * 적용일이 휴장일이면 그다음 거래일이 실제 첫 적용일이기 때문이다.
+ * 휴장일에 바꿨으면 그다음 거래일이 실제 첫 적용일이기 때문이다.
  *
  * @param history - 계좌의 시드 이력
  * @param today - 오늘 (서버의 UTC 날짜, YYYY-MM-DD)
@@ -117,15 +126,13 @@ export function seedStatus(
   previousTradingDate: string | null
 ): SeedStatus {
   const current = seedCapitalOn(history, today);
-  const pending = history.find((entry) => entry.effectiveDate > today) ?? null;
   const previous =
     previousTradingDate === null ? current : seedCapitalOn(history, previousTradingDate);
 
   return {
     current,
-    pending: pending && { ...pending },
+    previous,
     appliedToday: previous === current ? null : { previous, current },
-    changeEffectiveDate: seedChangeEffectiveDate(today),
   };
 }
 
@@ -193,7 +200,7 @@ export async function getSeedCapitalAndCutOn(
 }
 
 /**
- * 화면에 보일 시드 상태 (오늘의 시드, 적용 전 변경, 오늘 처음 적용된 시드)
+ * 화면에 보일 시드 상태 (오늘의 시드, 직전 거래일의 시드, 오늘 처음 적용된 시드)
  *
  * @param account - 계좌 (직전 거래일을 가격 행으로 찾으려고 종목을 쓴다)
  * @param today - 오늘 (서버의 UTC 날짜, YYYY-MM-DD)
@@ -208,10 +215,11 @@ export async function getSeedStatus(
 }
 
 /**
- * 시드를 바꾼다 (한 트랜잭션). 새 시드는 오늘의 다음 거래일부터 쓰인다(changeSeedHistory).
+ * 시드를 바꾼다 (한 트랜잭션). 새 시드는 오늘 주문표부터 쓰인다(changeSeedHistory, ADR-0007).
  *
- * 쓰는 줄은 언제나 적용일이 오늘 뒤인 줄뿐이다. 일일 마감은 어제까지, 화면 진입은 오늘까지
- * 읽으므로 이미 쓰였을 수 있는 줄은 건드리지 않는다.
+ * 오늘 전의 날짜에 쓰이는 시드는 바꾸지 않는다(changeSeedHistory). 일일 마감은 어제까지 읽으므로
+ * 체결에 쓰인 시드는 그대로다. 오늘 주문표는 신선도 판정이 새 시드로 다시 만든다 - 오늘 주문을 이미
+ * 증권사에 냈다면 고치는 것은 사용자의 일이다.
  * 같은 계좌의 동시 변경은 계좌 행 잠금으로 차례를 세운다 - 나중 변경은 먼저 커밋된 변경을
  * 보고 그 위에 덮어쓴다. (계좌, 적용일) 유일 제약은 이 잠금을 거치지 않는 쓰기까지 막는다.
  *
@@ -240,19 +248,26 @@ export async function changeSeedCapital(
       return null;
     }
 
-    const history = changeSeedHistory(await getSeedHistory(accountId, tx), seedCapital, today);
-    const pending = history.filter((entry) => entry.effectiveDate > today);
+    const current = await getSeedHistory(accountId, tx);
+    const history = changeSeedHistory(current, seedCapital, today);
+    const sameEntry = (a: SeedHistoryEntry, b: SeedHistoryEntry) =>
+      a.effectiveDate === b.effectiveDate && a.seedCapital === b.seedCapital;
+    const removed = current.filter((entry) => !history.some((next) => sameEntry(entry, next)));
+    const added = history.filter((entry) => !current.some((prev) => sameEntry(entry, prev)));
 
-    await tx
-      .delete(seedCapitalHistory)
-      .where(
+    if (removed.length > 0) {
+      await tx.delete(seedCapitalHistory).where(
         and(
           eq(seedCapitalHistory.accountId, accountId),
-          gt(seedCapitalHistory.effectiveDate, today)
+          inArray(
+            seedCapitalHistory.effectiveDate,
+            removed.map((entry) => entry.effectiveDate)
+          )
         )
       );
-    if (pending.length > 0) {
-      await tx.insert(seedCapitalHistory).values(pending.map((entry) => ({ accountId, ...entry })));
+    }
+    if (added.length > 0) {
+      await tx.insert(seedCapitalHistory).values(added.map((entry) => ({ accountId, ...entry })));
     }
 
     return toSeedStatus(history, account.ticker, today, tx);

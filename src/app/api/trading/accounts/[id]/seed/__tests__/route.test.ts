@@ -1,14 +1,14 @@
 /**
- * PUT /api/trading/accounts/[id]/seed 테스트 (ADR-0004, ADR-0005, ADR-0006, #116, #117)
+ * PUT /api/trading/accounts/[id]/seed 테스트 (ADR-0004, ADR-0006, ADR-0007, #116, #117)
  *
- * 바꾼 시드는 바꾼 날(서버의 UTC 날짜)의 다음 거래일 주문표부터 쓰인다. 응답은 바꾼 뒤의
- * 시드 상태(seed)다. 서버가 최소 $2,000, 최대 10억, 센트 단위를 검사한다.
- * 사이클 중에도 받는다. 사이클을 끝낼 수 있는 감액(depends, ends)은 본문의 confirmedClassification이
- * 서버가 새로 계산한 분류만큼 확인하지 않았으면 409로 거절하고, 그 분류와 감액 경계와 적용일을
- * 돌려준다 - 오래 열려 있던 화면이 사용자에게 지금의 분류로 다시 묻게 하려는 것이다.
+ * 바꾼 시드는 바꾼 날(서버의 UTC 날짜)의 주문표부터 쓰인다. 응답은 바꾼 뒤의 시드 상태(seed)다.
+ * 서버가 최소 $2,000, 최대 10억, 센트 단위를 검사한다.
+ * 사이클 중에도 받는다. 사이클을 끝내는 감액(ends)은 본문의 confirmedClassification으로 확인하지
+ * 않았으면 409로 거절하고, 그 분류와 감액 경계를 돌려준다 - 오래 열려 있던 화면이 사용자에게
+ * 지금의 분류로 다시 묻게 하려는 것이다.
  *
- * 오늘은 2026-11-13(금)으로 정해 적용일이 2026-11-16(월)이 되게 한다.
- * 사이클 중 감액은 직전 종가가 있어야 오늘 매수를 알 수 있으므로, SOXL 상장(2010-03-11) 이전인
+ * 오늘은 2026-11-13(금)으로 정한다.
+ * 사이클 중 감액은 직전 거래일을 가격 행으로 찾으므로, SOXL 상장(2010-03-11) 이전인
  * 2009-12-04(금)를 오늘로 하고 그 직전 거래일 2009-12-03(목)에 합성 종가 $100을 넣는다.
  */
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from "vitest";
@@ -23,7 +23,7 @@ import { hasDb } from "@/test-utils/db";
 import { mockLoggedIn, mockLoggedOut } from "@/lib/__tests__/auth-mock";
 import { db } from "@/database/db-drizzle";
 import { users } from "@/database/schema/auth";
-import { dailyPrices } from "@/database/schema/index";
+import { dailyOrders, dailyPrices } from "@/database/schema/index";
 
 const OWNER_ID = randomUUID();
 const OTHER_USER_ID = randomUUID();
@@ -90,26 +90,20 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
     vi.useRealTimers();
   });
 
-  it("바꾼 시드를 다음 거래일부터 쓰도록 남기고 바꾼 뒤의 시드 상태를 돌려줘야 한다", async () => {
+  it("바꾼 시드를 오늘 주문표부터 쓰도록 남기고 바꾼 뒤의 시드 상태를 돌려줘야 한다", async () => {
     mockLoggedIn(OWNER_ID);
     const id = await createAccount();
 
     const response = await put(id, { seedCapital: 3_000 });
 
     expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      seed: {
-        current: 10_000,
-        pending: { seedCapital: 3_000, effectiveDate: "2026-11-16" },
-        appliedToday: null,
-        changeEffectiveDate: "2026-11-16",
-      },
-    });
-    expect(await seedOn(id, TODAY)).toBe(10_000);
-    expect(await seedOn(id, "2026-11-16")).toBe(3_000);
+    // 직전 거래일(previous, appliedToday)은 가격 행으로 찾으므로 여기서는 오늘의 시드만 본다
+    expect((await response.json()).seed.current).toBe(3_000);
+    expect(await seedOn(id, "2026-11-12")).toBe(10_000);
+    expect(await seedOn(id, TODAY)).toBe(3_000);
   });
 
-  it("지금 시드를 보내면 적용 전 변경을 되돌려야 한다", async () => {
+  it("같은 날 원래 시드를 보내면 오늘 바꾼 것을 되돌려야 한다", async () => {
     mockLoggedIn(OWNER_ID);
     const id = await createAccount();
     await put(id, { seedCapital: 3_000 });
@@ -117,12 +111,8 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
     const response = await put(id, { seedCapital: 10_000 });
 
     expect(response.status).toBe(200);
-    expect((await response.json()).seed).toEqual({
-      current: 10_000,
-      pending: null,
-      appliedToday: null,
-      changeEffectiveDate: "2026-11-16",
-    });
+    expect((await response.json()).seed.current).toBe(10_000);
+    expect(await seedOn(id, TODAY)).toBe(10_000);
   });
 
   it.each([
@@ -132,7 +122,7 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
       "시드 금액은 최소 $2,000 이상이어야 합니다",
     ],
     ["10억보다 큰 시드", { seedCapital: 1_000_000_001 }, "시드 금액은 10억 이하여야 합니다"],
-    // 반올림해 받으면 지금 시드와 같은 값이 적용 전 변경으로 남는다
+    // 반올림해 받으면 지금 시드와 같은 값이 시드 변경으로 남는다
     [
       "센트보다 작은 단위가 있는 시드",
       { seedCapital: 10_000.001 },
@@ -147,10 +137,7 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
     expect(response.status).toBe(400);
     const json = await response.json();
     expect(json.details.fieldErrors.seedCapital).toEqual([message]);
-    expect(await trading.getSeedStatus({ id, ticker: "SOXL" }, TODAY)).toMatchObject({
-      current: 10_000,
-      pending: null,
-    });
+    expect(await seedOn(id, TODAY)).toBe(10_000);
   });
 
   it("최소 금액 $2,000 그대로는 받아야 한다", async () => {
@@ -174,9 +161,9 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
     mockLoggedIn(OWNER_ID);
     const id = await createAccount();
 
-    expect((await put(id, { seedCapital: 3_000, confirmedClassification: "keep" })).status).toBe(
-      400
-    );
+    for (const confirmedClassification of ["keep", "depends"]) {
+      expect((await put(id, { seedCapital: 3_000, confirmedClassification })).status).toBe(400);
+    }
   });
 
   it("다른 사용자의 계좌는 404를 돌려주고 시드를 바꾸지 않아야 한다", async () => {
@@ -186,7 +173,7 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
     const response = await put(id, { seedCapital: 3_000 });
 
     expect(response.status).toBe(404);
-    expect(await seedOn(id, "2026-11-16")).toBe(10_000);
+    expect(await seedOn(id, TODAY)).toBe(10_000);
   });
 
   it("로그인하지 않은 요청은 401을 돌려줘야 한다", async () => {
@@ -200,18 +187,17 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed", () => {
 });
 
 /**
- * 사이클 중 감액의 확인 흐름 (ADR-0006, #117)
+ * 사이클 중 감액의 확인 흐름 (ADR-0006, ADR-0007, #117)
  *
- * 계좌: Pro1(티어 2 비율 10%), 시드 $20,000, 티어 1을 $100 × 100주 = $10,000 보유.
+ * 계좌: Pro1, 시드 $20,000, 티어 1을 $100 × 100주 = $10,000 보유.
  * - 직전 마감 예수금 = 20,000 - 10,000 = $10,000
- * - 오늘 주문표의 매수: 티어 2를 지정가 floor(100 × 0.9999, 2) = $99.99로
- *   floor(2,000 ÷ 99.99) = 20주 = $1,999.80 → 체결된다고 치면 예수금 $8,000.20
- * 그래서 감액 $8,000.20까지는 keep, 그보다 크고 $10,000까지는 depends, 그보다 크면 ends다.
+ * 바꾼 시드는 오늘 주문표부터 쓰이므로 오늘 매수도 새 시드의 예수금 안에서 나온다. 그래서
+ * 감액 $10,000까지는 사이클이 이어지고(keep), 그보다 크면 오늘 주문표가 모두 판다(ends).
  */
 describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed - 사이클 중 감액", () => {
   const CYCLE_OWNER_ID = randomUUID();
   const CYCLE_TODAY = "2009-12-04";
-  const LIMITS = { closedCash: 10_000, cashIfTodayBuyFills: 8_000.2 };
+  const LIMITS = { previousSeed: 20_000, closedCash: 10_000 };
   let route: typeof import("../route");
   let trading: typeof import("@/database/trading");
   const syntheticPriceIds: number[] = [];
@@ -247,9 +233,9 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed - 사이클 중 감
     return account.id;
   }
 
-  /** 다음 거래일(2009-12-07, 월)부터 쓰일 시드 */
-  async function nextSeed(id: string): Promise<number> {
-    return (await trading.getSeedCapitalAndCutOn({ id, ticker: "SOXL" }, "2009-12-07")).seedCapital;
+  /** 오늘 주문표에 쓰일 시드 */
+  async function todaySeed(id: string): Promise<number> {
+    return (await trading.getSeedCapitalAndCutOn({ id, ticker: "SOXL" }, CYCLE_TODAY)).seedCapital;
   }
 
   beforeAll(async () => {
@@ -295,52 +281,33 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed - 사이클 중 감
 
   it.each([
     ["증액", 25_000],
-    ["오늘 매수가 체결돼도 예수금 이내인 감액", 11_999.8],
-  ])("%s은 확인 없이 받아야 한다", async (_label, seedCapital) => {
+    ["직전 마감 예수금 이내의 감액", 15_000],
+    ["직전 마감 예수금과 같은 감액", 10_000],
+  ])("%s은 확인 없이 받아 오늘 주문표부터 써야 한다", async (_label, seedCapital) => {
     const id = await createAccountInCycle();
 
     const response = await put(id, { seedCapital });
 
     expect(response.status).toBe(200);
-    expect((await response.json()).seed.pending).toEqual({
-      seedCapital,
-      effectiveDate: "2009-12-07",
+    expect((await response.json()).seed).toEqual({
+      current: seedCapital,
+      previous: 20_000,
+      appliedToday: { previous: 20_000, current: seedCapital },
     });
-    expect(await nextSeed(id)).toBe(seedCapital);
+    expect(await todaySeed(id)).toBe(seedCapital);
   });
 
-  it.each([
-    ["오늘 매수가 체결돼야만 예수금을 넘는 감액", 11_999.79, "depends"],
-    ["직전 마감 예수금과 같은 감액", 10_000, "depends"],
-    ["직전 마감 예수금보다 큰 감액", 9_999.99, "ends"],
-  ])(
-    "%s은 확인이 없으면 409로 분류와 감액 경계와 적용일을 돌려주고 시드를 바꾸지 않아야 한다",
-    async (_label, seedCapital, classification) => {
-      const id = await createAccountInCycle();
-
-      const response = await put(id, { seedCapital });
-
-      expect(response.status).toBe(409);
-      const body = await response.json();
-      expect(body).toMatchObject({
-        classification,
-        seedCutLimits: LIMITS,
-        effectiveDate: "2009-12-07",
-      });
-      expect(typeof body.error).toBe("string");
-      expect(await nextSeed(id)).toBe(20_000);
-    }
-  );
-
-  it("오늘 매수에 달린 감액으로 확인했는데 지금은 사이클을 끝내는 감액이면 409로 다시 물어야 한다", async () => {
-    // 화면이 경계를 보인 뒤 예수금이 줄어 같은 감액이 사이클 끝이 된 경우다
+  it("직전 마감 예수금보다 큰 감액은 확인이 없으면 409로 분류와 감액 경계를 돌려주고 시드를 바꾸지 않아야 한다", async () => {
     const id = await createAccountInCycle();
 
-    const response = await put(id, { seedCapital: 2_000, confirmedClassification: "depends" });
+    const response = await put(id, { seedCapital: 9_999.99 });
 
     expect(response.status).toBe(409);
-    expect(await response.json()).toMatchObject({ classification: "ends" });
-    expect(await nextSeed(id)).toBe(20_000);
+    const body = await response.json();
+    expect(body).toMatchObject({ classification: "ends", seedCutLimits: LIMITS });
+    expect(body).not.toHaveProperty("effectiveDate");
+    expect(typeof body.error).toBe("string");
+    expect(await todaySeed(id)).toBe(20_000);
   });
 
   it("사이클을 끝내는 감액으로 확인하고 다시 보내면 받아야 한다", async () => {
@@ -351,45 +318,67 @@ describe.skipIf(!hasDb)("PUT /api/trading/accounts/[id]/seed - 사이클 중 감
 
     expect(response.status).toBe(200);
     expect((await response.json()).seed).toEqual({
-      current: 20_000,
-      pending: { seedCapital: 2_000, effectiveDate: "2009-12-07" },
-      appliedToday: null,
-      changeEffectiveDate: "2009-12-07",
+      current: 2_000,
+      previous: 20_000,
+      appliedToday: { previous: 20_000, current: 2_000 },
     });
-    expect(await nextSeed(id)).toBe(2_000);
+    expect(await todaySeed(id)).toBe(2_000);
   });
 
-  it.each([
-    ["오늘 매수에 달린 감액", 11_999.79],
-    ["사이클이 이어지는 감액", 15_000],
-  ])(
-    "사이클을 끝내는 감액으로 확인했는데 지금은 %s이면 그대로 받아야 한다",
-    async (_label, seedCapital) => {
-      const id = await createAccountInCycle();
+  it("사이클을 끝내는 감액으로 확인했는데 지금은 이어지는 감액이면 그대로 받아야 한다", async () => {
+    const id = await createAccountInCycle();
 
-      const response = await put(id, { seedCapital, confirmedClassification: "ends" });
+    const response = await put(id, { seedCapital: 15_000, confirmedClassification: "ends" });
 
-      expect(response.status).toBe(200);
-      expect(await nextSeed(id)).toBe(seedCapital);
-    }
-  );
+    expect(response.status).toBe(200);
+    expect(await todaySeed(id)).toBe(15_000);
+  });
 
-  it("주말에는 체결될 오늘 매수가 없으므로 직전 마감 예수금 이내의 감액을 확인 없이 받아야 한다", async () => {
-    // 2009-12-05(토): 오늘 주문표가 없어 평일이면 depends인 감액도 사이클이 이어진다.
-    // 적용일은 다음 평일 2009-12-07(월)이다
+  it("오늘 먼저 줄였어도 감액은 직전 거래일의 시드에서 재서 분류해야 한다", async () => {
+    // 오늘 $15,000으로 줄인 뒤 $9,000으로 다시 줄이면 감액은 $11,000 > 예수금 $10,000이다
+    const id = await createAccountInCycle();
+    expect((await put(id, { seedCapital: 15_000 })).status).toBe(200);
+
+    const response = await put(id, { seedCapital: 9_000 });
+
+    expect(response.status).toBe(409);
+    expect(await response.json()).toMatchObject({ classification: "ends", seedCutLimits: LIMITS });
+    expect(await todaySeed(id)).toBe(15_000);
+  });
+
+  it("주말에 바꾸면 직전 거래일(금요일 전의 마지막 가격 행)의 예수금으로 분류해야 한다", async () => {
+    // 2009-12-05(토)의 직전 거래일(가격 행 기준)은 2009-12-03(목)이다
     vi.setSystemTime(new Date("2009-12-05T12:00:00Z"));
     const id = await createAccountInCycle();
 
-    const kept = await put(id, { seedCapital: 11_999.79 });
-    expect(kept.status).toBe(200);
-    expect(await nextSeed(id)).toBe(11_999.79);
-
     const ended = await put(id, { seedCapital: 9_999.99 });
     expect(ended.status).toBe(409);
-    expect(await ended.json()).toMatchObject({
-      classification: "ends",
-      seedCutLimits: { closedCash: 10_000, cashIfTodayBuyFills: 10_000 },
+    expect(await ended.json()).toMatchObject({ classification: "ends", seedCutLimits: LIMITS });
+
+    const kept = await put(id, { seedCapital: 10_000 });
+    expect(kept.status).toBe(200);
+  });
+
+  it("오늘 주문이 이미 체결 처리됐으면 422를 돌려주고 시드를 바꾸지 않아야 한다", async () => {
+    // 오늘 종가가 적재된 뒤 체결 API로 오늘 주문을 처리한 경우다. 체결은 오늘의 시드로 기록됐다
+    const id = await createAccountInCycle();
+    await db.insert(dailyOrders).values({
+      accountId: id,
+      date: CYCLE_TODAY,
+      tier: 2,
+      type: "BUY",
+      orderMethod: "LOC",
+      limitPrice: 99.99,
+      shares: 20,
+      executed: true,
+      executedPrice: 99,
     });
+
+    const response = await put(id, { seedCapital: 15_000 });
+
+    expect(response.status).toBe(422);
+    expect(typeof (await response.json()).error).toBe("string");
+    expect(await todaySeed(id)).toBe(20_000);
   });
 
   it("다른 사용자의 계좌는 분류하기 전에 404를 돌려줘야 한다", async () => {

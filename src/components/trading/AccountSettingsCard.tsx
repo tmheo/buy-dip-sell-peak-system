@@ -6,15 +6,15 @@
  * 종목은 계좌를 만들 때 정하므로 편집 모드에서도 읽기 전용이고, 운용 시작일은 첫 일일
  * 마감 뒤에 읽기 전용이 된다 (#112).
  *
- * 시드는 다른 칸과 따로 보낸다 - 바꾼 시드는 다음 거래일 주문표부터 쓰이므로(ADR-0005),
- * 적용 전 변경이 있으면 시드 칸에 그 변경과 적용일, 다시 바꾸기·되돌리기를 보인다.
+ * 시드는 다른 칸과 따로 보낸다 - 바꾼 시드는 오늘 주문표부터 쓰인다(ADR-0007). 오늘 주문을 이미
+ * 냈다면 고쳐야 한다는 것을 시드 칸 도움말이 알린다.
  *
  * 사이클 중에는 "시드 변경"으로 시드 칸만 열리고 전략·운용 시작일에는 "사이클 중 잠김"을 붙인다
  * (ADR-0004, #119). 입력은 새 시드이고, 입금·출금할 금액은 입력 아래 안내가 알려 준다. 감액이면
- * 감액 경계 막대(이어감, 오늘 매수에 달림, 사이클 끝)에 입력한 감액의 위치를 보인다. 사이클을 끝낼
- * 수 있는 감액은 확인 체크를 해야 저장된다. 서버가 지금의 분류로 다시 물으면(409) 그 응답의 분류와
- * 감액 경계로 막대와 안내를 다시 그리고 다시 확인받는다. 안내·확인·보낼 변경은 seed-change-form.ts가
- * 정하고, 이 카드는 그리기만 한다. 저장한 변경의 안내는 적용될 때까지 카드 안에 남는다.
+ * 감액 경계 막대(이어감, 사이클 끝)에 입력한 감액의 위치를 보인다. 사이클을 끝내는 감액은 확인
+ * 체크를 해야 저장된다. 서버가 지금의 분류로 다시 물으면(409) 그 응답의 분류와 감액 경계로 막대와
+ * 안내를 다시 그리고 다시 확인받는다. 안내·확인·보낼 변경은 seed-change-form.ts가 정하고, 이 카드는
+ * 그리기만 한다.
  *
  * 새 시드가 쓰이기 시작한 뒤의 안내도 이 카드가 맡는다 (#118, ADR-0006).
  * - 새 시드가 처음 쓰이는 날(사이클이 이어질 때): 감액이면 이제 출금, 증액이면 아직이면 입금
@@ -30,12 +30,7 @@ import { MIN_SEED_CAPITAL, MIN_SEED_CAPITAL_MESSAGE } from "@/lib/validations/se
 import type { SeedCutLimits } from "@/strategy";
 import type { SeedCutSettlement } from "@/trading";
 import type { TradingAccountDetail, Strategy } from "@/types/trading";
-import {
-  canEditTradingStartDate,
-  pendingSeedChangeText,
-  seedInputValue,
-  strategyChangeWarning,
-} from "./account-settings";
+import { canEditTradingStartDate, strategyChangeWarning } from "./account-settings";
 import {
   appliedSeedNotice,
   seedCutSettlementLines,
@@ -44,15 +39,14 @@ import {
 } from "./applied-seed-notices";
 import { formatLongDate, formatSeedAmount } from "./format";
 import {
-  pendingSeedChangeNotice,
   seedChangeForm,
   type CycleEndConfirmation,
   type SeedChangeRecheck,
   type SeedChangeRequest,
 } from "./seed-change-form";
 import {
+  CYCLE_END_CONFIRMATION,
   cutZoneBar,
-  cycleEndConfirmation,
   seedChangeColor,
   type SeedChangeNotice,
 } from "./seed-change-notices";
@@ -104,7 +98,7 @@ const STRATEGY_OPTIONS: Strategy[] = ["Pro1", "Pro2", "Pro3"];
 /** 편집을 시작하거나 취소할 때의 입력값 - 저장된 계좌 설정, 시드는 바꿀 시드 */
 function savedSettings(account: TradingAccountDetail): SettingsForm {
   return {
-    seedCapital: seedInputValue(account.seed),
+    seedCapital: account.seed.current,
     strategy: account.strategy,
     cycleStartDate: account.cycleStartDate,
   };
@@ -160,16 +154,14 @@ function LockedInCycleTag(): React.ReactElement {
 
 /** 감액 경계 막대 - 줄일 수 있는 금액 전체에서 시드 변경 분류마다의 칸과 입력한 감액의 위치 */
 function CutZoneBar({
-  currentSeed,
   newSeed,
   limits,
 }: {
-  currentSeed: number;
   newSeed: number;
   limits: SeedCutLimits;
 }): React.ReactElement {
-  const { zones, markerPercent } = cutZoneBar(currentSeed, newSeed, limits);
-  const cut = formatSeedAmount(currentSeed - newSeed);
+  const { zones, markerPercent } = cutZoneBar(newSeed, limits);
+  const cut = formatSeedAmount(limits.previousSeed - newSeed);
   return (
     <div className="mb-3">
       <div
@@ -271,7 +263,7 @@ export default function AccountSettingsCard({
   const [isEditing, setIsEditing] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [formData, setFormData] = useState<SettingsForm>(() => savedSettings(account));
-  // "다시 바꾸기"나 사이클 중 "시드 변경"으로 편집을 열면 시드 칸에 바로 입력할 수 있게 한다
+  // 사이클 중 "시드 변경"으로 편집을 열면 시드 칸에 바로 입력할 수 있게 한다
   const [focusSeed, setFocusSeed] = useState(false);
   // 사용자가 한 확인 - 확인한 분류·새 시드·감액 경계 중 하나라도 바뀌면 풀린다(seedChangeForm)
   const [confirmation, setConfirmation] = useState<CycleEndConfirmation | null>(null);
@@ -282,7 +274,6 @@ export default function AccountSettingsCard({
   const inCycle = account.isCycleInProgress;
   const startDateEditable = !inCycle && canEditTradingStartDate(account);
   const strategyWarning = strategyChangeWarning(account.strategy, formData.strategy);
-  const pendingSeedText = pendingSeedChangeText(account.seed);
   const appliedNotice = appliedSeedNotice(account.seed, endsCycleBySeedCut);
   const currentSeed = account.seed.current;
   const enteredSeed = formData.seedCapital;
@@ -294,7 +285,6 @@ export default function AccountSettingsCard({
     confirmation,
   });
   const { notice: enteredNotice, confirmationKind } = seedForm;
-  const pendingNotice = pendingSeedChangeNotice(account.seed, seedCutLimits);
 
   useEffect(() => {
     if (isEditing && focusSeed) {
@@ -366,11 +356,6 @@ export default function AccountSettingsCard({
     }
   }
 
-  /** 적용 전 변경을 지운다 - 지금 시드를 보내면 서버가 그 변경을 지운다 */
-  async function handleRevertSeed(): Promise<void> {
-    await onSave({ settings: null, seed: { seedCapital: currentSeed } });
-  }
-
   const seedHint = seedForm.hint;
   const seedDescribedBy =
     [seedHint && "settings-seed-hint", inCycle && "settings-seed-change"]
@@ -391,8 +376,7 @@ export default function AccountSettingsCard({
           ) : (
             inCycle && <span className="badge bg-warning text-dark">사이클 진행 중</span>
           )}
-          {/* 사이클 중 적용 전 변경이 있으면 시드 칸의 "다시 바꾸기"가 같은 일을 한다 */}
-          {!isEditing && !(inCycle && account.seed.pending) && (
+          {!isEditing && (
             <button
               type="button"
               className="btn btn-sm btn-outline-primary text-nowrap"
@@ -448,25 +432,18 @@ export default function AccountSettingsCard({
                 >
                   {recheck && (
                     <div className="alert alert-warning py-2 mb-3 text-keep-all" role="alert">
-                      화면을 연 뒤 예수금이나 오늘 매수가 바뀌어 감액 경계가 달라졌습니다. 바뀐
-                      안내를 확인하고 다시 저장하세요.
+                      화면을 연 뒤 예수금이 바뀌어 감액 경계가 달라졌습니다. 바뀐 안내를 확인하고
+                      다시 저장하세요.
                     </div>
                   )}
                   {seedForm.limits && seedForm.showsCutZoneBar && (
-                    <CutZoneBar
-                      currentSeed={currentSeed}
-                      newSeed={enteredSeed}
-                      limits={seedForm.limits}
-                    />
+                    <CutZoneBar newSeed={enteredSeed} limits={seedForm.limits} />
                   )}
                   {enteredNotice && (
                     <NoticeLines
                       notice={enteredNotice}
                       titleClassName={`text-${seedChangeColor(enteredNotice.kind)}`}
                     />
-                  )}
-                  {seedForm.revertNote && (
-                    <div className="mb-1 text-keep-all">{seedForm.revertNote}</div>
                   )}
                   {confirmationKind && (
                     <div className="form-check mt-2 mb-1">
@@ -484,15 +461,11 @@ export default function AccountSettingsCard({
                         htmlFor="settings-seed-confirm"
                         className="form-check-label text-keep-all"
                       >
-                        {cycleEndConfirmation(confirmationKind, seedForm.effectiveDate)}
+                        {CYCLE_END_CONFIRMATION}
                       </label>
                     </div>
                   )}
-                  <div
-                    className={`text-secondary text-keep-all ${
-                      enteredNotice || seedForm.revertNote ? "mt-2" : ""
-                    }`}
-                  >
+                  <div className={`text-secondary text-keep-all ${enteredNotice ? "mt-2" : ""}`}>
                     사이클 중에는 시드만 바꿀 수 있습니다. 전략은 사이클이 끝나 보유 티어가 없을 때
                     바꿀 수 있습니다.
                   </div>
@@ -611,29 +584,6 @@ export default function AccountSettingsCard({
             <div className="col-md-6 col-lg-4">
               <div className="text-secondary small mb-1">시드($)</div>
               <div className="text-light">{formatSeedAmount(currentSeed)}</div>
-              {pendingSeedText && (
-                <div className="mt-1">
-                  <div className="small text-warning text-keep-all">{pendingSeedText}</div>
-                  <div className="d-flex gap-2 mt-2">
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-primary"
-                      onClick={() => startEditing({ focusSeed: true })}
-                      disabled={isSaving}
-                    >
-                      다시 바꾸기
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-sm btn-outline-secondary"
-                      onClick={handleRevertSeed}
-                      disabled={isSaving}
-                    >
-                      되돌리기
-                    </button>
-                  </div>
-                </div>
-              )}
             </div>
             <div className="col-md-6 col-lg-4">
               <div className="text-secondary small mb-1">전략</div>
@@ -651,14 +601,6 @@ export default function AccountSettingsCard({
                 <span className="badge bg-primary">{account.cycleNumber}</span>
               </div>
             </div>
-          </div>
-        )}
-        {!isEditing && pendingNotice && (
-          <div
-            className={`alert alert-${seedChangeColor(pendingNotice.kind)} py-2 mb-0 mt-3 small`}
-            role="status"
-          >
-            <NoticeLines notice={pendingNotice} titleClassName="" />
           </div>
         )}
         {appliedNotice && (
