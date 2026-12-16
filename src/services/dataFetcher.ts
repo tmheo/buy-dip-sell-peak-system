@@ -34,7 +34,13 @@ interface ChartQuote {
   volume: number | null;
 }
 
+interface ChartMeta {
+  regularMarketPrice?: number | null;
+  regularMarketTime?: Date | string | number | null;
+}
+
 interface ChartResult {
+  meta?: ChartMeta;
   quotes: ChartQuote[];
 }
 
@@ -111,12 +117,53 @@ async function fetchChartWithRetry(
 }
 
 /**
+ * 마지막 봉의 종가가 비어 있으면 meta의 정규장 종가로 채운다.
+ *
+ * Yahoo는 장 마감 직후 몇 시간 ~ 반나절 동안 마지막 거래일 봉을
+ * open/high/low/volume만 채우고 close·adjclose를 null로 내려준다.
+ * 이 봉을 그대로 버리면 그날 가격이 DB에 들어가지 않으므로, 같은 거래일의
+ * meta.regularMarketPrice(정규장 종가)로 close·adjclose를 채운다.
+ * 최신일 adjClose는 close와 같고, 이후 Yahoo가 값을 채우면 다음 동기화의
+ * changedRows로 자연히 덮어써진다.
+ *
+ * period2를 UTC 오늘 0시로 잘라 페치하므로 포함된 봉은 모두 정규장이 끝난 날이다.
+ */
+export function fillLastQuoteFromMeta(
+  quotes: ChartQuote[],
+  meta: ChartMeta | undefined
+): ChartQuote[] {
+  if (quotes.length === 0 || !meta) {
+    return quotes;
+  }
+  const last = quotes[quotes.length - 1];
+  if (last.close !== null && last.adjclose !== null) {
+    return quotes;
+  }
+  const price = meta.regularMarketPrice;
+  if (price === null || price === undefined || meta.regularMarketTime == null) {
+    return quotes;
+  }
+  const marketTime = new Date(
+    typeof meta.regularMarketTime === "number"
+      ? meta.regularMarketTime * 1000
+      : meta.regularMarketTime
+  );
+  const barTime = new Date(last.date);
+  // meta 종가가 바로 이 봉의 거래일(같은 UTC 날짜, 봉 시작 이후) 것일 때만 쓴다
+  if (formatDate(marketTime) !== formatDate(barTime) || marketTime < barTime) {
+    return quotes;
+  }
+  const close = last.close ?? price;
+  return [...quotes.slice(0, -1), { ...last, close, adjclose: last.adjclose ?? close }];
+}
+
+/**
  * Yahoo Finance 원시 데이터를 DailyPrice 배열로 변환
  * close: 당일 종가 (원시 데이터)
  * adjClose: 수정종가 (주식분할, 배당 등 반영)
  * 가격 데이터는 소수점 2자리로 정규화하여 부동소수점 오차 제거
  */
-function convertQuotesToPrices(quotes: ChartQuote[]): DailyPrice[] {
+export function convertQuotesToPrices(quotes: ChartQuote[]): DailyPrice[] {
   return quotes
     .filter(
       (q) =>
@@ -157,7 +204,7 @@ export async function fetchAllHistory(ticker: SupportedTicker = "SOXL"): Promise
     return [];
   }
 
-  const prices = convertQuotesToPrices(result.quotes);
+  const prices = convertQuotesToPrices(fillLastQuoteFromMeta(result.quotes, result.meta));
   console.log(`${prices.length}개의 데이터를 가져왔습니다.`);
   return prices;
 }
