@@ -45,7 +45,7 @@ export interface BacktestMetrics {
   returnRate: number;
   /** 최대 낙폭 (소수점, 예: -0.18 = -18%) */
   mdd: number;
-  /** 전략 점수: returnRate * exp(mdd * 0.01) */
+  /** 전략 점수: returnRate * exp(mdd(%) * 0.01) */
   strategyScore: number;
   /** 총 사이클 수 */
   totalCycles: number;

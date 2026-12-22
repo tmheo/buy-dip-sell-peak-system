@@ -8,6 +8,7 @@ import type { DailyPrice } from "@/types";
 import { getAllPricesByTicker } from "@/database/prices";
 import { buildDateToIndexMap } from "@/utils/date-index";
 import type { SimilarityConfig } from "@/recommend/types";
+import { MDD_WEIGHT } from "@/recommend/score";
 import { clearRecommendationCache } from "@/recommend/service";
 import { runRecommendBacktest } from "@/backtest-recommend";
 
@@ -27,12 +28,18 @@ export async function loadPriceData(ticker: "SOXL" | "TQQQ"): Promise<PriceDataR
 
 /**
  * 전략 점수 계산
- * 공식: returnRate × exp(mdd × 0.01)
+ * 공식: returnRate × exp(mdd(%) × MDD_WEIGHT)
  * MDD가 클수록(큰 손실) 점수가 낮아짐
+ *
+ * MDD_WEIGHT는 % 단위 MDD에 맞춘 값이므로, 소수로 받은 mdd를 %로 바꿔 곱한다.
+ * 추천 점수(recommend/score.ts)와 감점 비율이 같다.
+ *
+ * @param returnRate - 수익률 (소수점, 예: 0.45 = 45%)
+ * @param mdd - 최대 낙폭 (소수점, 예: -0.18 = -18%)
  */
 export function calculateStrategyScore(returnRate: number, mdd: number): number {
   return new Decimal(returnRate)
-    .mul(new Decimal(mdd).mul(0.01).exp())
+    .mul(new Decimal(mdd).mul(100).mul(MDD_WEIGHT).exp())
     .toDecimalPlaces(6, Decimal.ROUND_HALF_UP)
     .toNumber();
 }

@@ -14,6 +14,7 @@ import {
   runBacktestWithParams,
   type PriceDataResult,
 } from "../backtest-runner";
+import { calculateStrategyScore as calculateRecommendScore } from "@/recommend/score";
 import type { SimilarityConfig } from "@/recommend/types";
 import { hasDb } from "@/test-utils/db";
 import type { OptimizationConfig } from "../types";
@@ -57,19 +58,25 @@ const hasBacktestData =
 
 describe("calculateStrategyScore", () => {
   it("수익률과 MDD로 전략 점수를 올바르게 계산해야 한다", () => {
-    // 공식: strategyScore = returnRate × exp(mdd × 0.01)
+    // 공식: strategyScore = returnRate × exp(mdd(%) × 0.01)
     // 수익률 0.45 (45%), MDD -0.18 (-18%)
-    // 예상: 0.45 × exp(-0.18 × 0.01) = 0.45 × exp(-0.0018)
+    // 예상: 0.45 × exp(-18 × 0.01) = 0.45 × exp(-0.18)
     const returnRate = 0.45;
     const mdd = -0.18;
 
     const score = calculateStrategyScore(returnRate, mdd);
 
-    // exp(-0.0018) ≈ 0.99820032...
-    // 0.45 × 0.99820032 ≈ 0.449190
-    const expected = new Decimal(returnRate).mul(new Decimal(mdd).mul(0.01).exp()).toNumber();
+    // exp(-0.18) ≈ 0.835270
+    // 0.45 × 0.835270 ≈ 0.375872
+    expect(score).toBeCloseTo(0.375872, 6);
+  });
 
-    expect(score).toBeCloseTo(expected, 6);
+  it("추천 점수와 같은 비율로 MDD를 감점해야 한다", () => {
+    // 추천 점수는 수익률·MDD를 % 단위로 받으므로 결과도 100배다
+    expect(calculateStrategyScore(0.45, -0.18) * 100).toBeCloseTo(
+      calculateRecommendScore(45, -18),
+      3
+    );
   });
 
   it("MDD가 0일 때 전략 점수는 수익률과 같아야 한다", () => {
@@ -112,10 +119,7 @@ describe("calculateStrategyScore", () => {
     // 계산 결과가 NaN이나 Infinity가 아님
     expect(Number.isFinite(score)).toBe(true);
     // 소수점 6자리까지 정밀도 유지
-    expect(score).toBeCloseTo(
-      new Decimal(returnRate).mul(new Decimal(mdd).mul(0.01).exp()).toNumber(),
-      6
-    );
+    expect(score).toBeCloseTo(new Decimal(returnRate).mul(new Decimal(mdd).exp()).toNumber(), 6);
   });
 
   it("극단적인 MDD 값도 처리해야 한다", () => {
@@ -124,8 +128,8 @@ describe("calculateStrategyScore", () => {
 
     const score = calculateStrategyScore(returnRate, mdd);
 
-    // exp(-0.50 × 0.01) = exp(-0.005) ≈ 0.99501...
-    expect(score).toBeCloseTo(0.995, 3);
+    // exp(-50 × 0.01) = exp(-0.5) ≈ 0.60653...
+    expect(score).toBeCloseTo(0.6065, 4);
   });
 });
 
@@ -355,7 +359,7 @@ describe("전략 점수 계산 통합 테스트", () => {
     const score = calculateStrategyScore(returnRate, mdd);
 
     // JavaScript 기본 연산과 비교
-    const jsScore = returnRate * Math.exp(mdd * 0.01);
+    const jsScore = returnRate * Math.exp(mdd);
 
     // Decimal.js 계산이 더 정밀함
     // (약간의 차이가 있을 수 있지만 6자리 이내)
