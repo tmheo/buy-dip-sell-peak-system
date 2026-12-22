@@ -109,6 +109,12 @@ describe("calculateStrategyScore", () => {
     expect(score).toBeLessThan(0);
   });
 
+  it("수익률이 음수여도 MDD가 클수록 점수가 낮아져야 한다", () => {
+    expect(calculateStrategyScore(-0.1, -0.58)).toBeLessThan(calculateStrategyScore(-0.1, -0.18));
+    // 수익률과 MDD가 모두 나쁜 후보가 더 높은 점수를 받으면 안 된다
+    expect(calculateStrategyScore(-0.11, -0.58)).toBeLessThan(calculateStrategyScore(-0.1, -0.18));
+  });
+
   it("Decimal.js를 사용하여 정밀도를 유지해야 한다", () => {
     // 부동소수점 정밀도 테스트
     const returnRate = 0.123456789;
